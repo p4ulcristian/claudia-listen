@@ -57,6 +57,10 @@ any program ── Bearer token, a clip (+ speaker, context) ──▶ claudia-l
   llama-server has a fixed context (8192 tokens, one slot): about 3.8 GB, unloaded after the same idle
   time. Out of GPU memory, a clip goes again one chunk at a time; still out, the answer is 503 and
   the caller sends it again. Never on the CPU.
+- **Kept clips** (for tuning): no audio is kept by default. `--keep-last N` keeps the newest N clips that
+  gave text in the data folder's `kept/`, each as `<stamp>.audio` (as sent) and `<stamp>.json`
+  (`raw`, `text`, `speaker`, `seconds`); the oldest goes as a new one comes. Loud clips that gave
+  no text are kept apart in `missed/` (the newest 20), always.
 - **Restarts lose no clip**: a new copy loads its model first, then binds the port beside the
   running one (`SO_REUSEPORT`, same user); both answer until the old one stops. A port held by a
   process without `SO_REUSEPORT` is waited for and taken the moment it is free.

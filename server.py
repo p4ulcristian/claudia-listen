@@ -30,6 +30,8 @@ one runs loads its model first, then shares the port with it (SO_REUSEPORT), so 
 one loses no clip.
 
 Silero VAD finds the speech in each clip; silence gives "". One clip at a time; others wait.
+With --keep-last N the newest N clips that gave text are kept in the data folder's kept/, each
+with what was heard (for tuning: replaying real speech through other models); by default none.
 """
 
 from __future__ import annotations
@@ -308,6 +310,7 @@ cap_fraction = None
 speech: Speech | None = None
 vocabulary: Vocabulary | None = None
 cleaner: Cleaner | None = None
+keep_last = 0               # --keep-last: how many heard clips to keep in kept/ (0: none)
 worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="model")
 bearer = HTTPBearer(auto_error=False)
 
@@ -392,6 +395,8 @@ async def transcriptions(
     log.info("%.1fs audio, %d words listed, %d of context: asr %.2fs, cleanup %.2fs, %d -> %d chars",
              len(samples) / RATE, len(words), len(around.split()), t1 - t0, time.time() - t1,
              len(raw), len(text))
+    if keep_last and raw:
+        keep_heard(data, {"raw": raw, "text": text, "speaker": speaker, "seconds": round(len(samples) / RATE, 1)})
     if response_format == "text":
         return PlainTextResponse(text)
     return JSONResponse({"text": text, "raw": raw})
@@ -419,6 +424,22 @@ def keep_missed(data: bytes) -> None:
     log.info("kept the missed clip in %s", folder)
 
 
+def keep_heard(data: bytes, heard: dict) -> None:
+    """A clip that gave text, kept as sent with what was heard (<stamp>.audio and <stamp>.json, the
+    newest --keep-last of them) in the data folder's kept/. A failure here is only logged."""
+    try:
+        folder = vocabulary.folder.parent / "kept"
+        folder.mkdir(exist_ok=True)
+        stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
+        (folder / f"{stamp}.audio").write_bytes(data)
+        (folder / f"{stamp}.json").write_text(json.dumps(heard, ensure_ascii=False))
+        for old in sorted(folder.glob("*.audio"))[:-keep_last]:
+            old.unlink()
+            old.with_suffix(".json").unlink(missing_ok=True)
+    except OSError:
+        log.exception("keeping the clip failed")
+
+
 async def idle_watch() -> None:
     while True:
         await asyncio.sleep(30)
@@ -429,7 +450,7 @@ async def idle_watch() -> None:
 
 
 def main() -> None:
-    global speech, token, vocabulary, cleaner, cap_fraction
+    global speech, token, vocabulary, cleaner, cap_fraction, keep_last
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--host", action="append", help="address to listen on; repeat for more (default 127.0.0.1)")
     ap.add_argument("--port", type=int, default=7862)
@@ -448,6 +469,9 @@ def main() -> None:
     ap.add_argument("--cleanup-key-file", type=Path, help="file holding that server's API key")
     ap.add_argument("--cleanup-timeout", type=float, default=10.0,
                     help="seconds to wait for the cleanup; past it the raw text goes out")
+    ap.add_argument("--keep-last", type=int, default=0,
+                    help="keep the newest N clips that gave text, with what was heard, in the data folder's "
+                         "kept/ (for tuning); 0 (default) keeps none")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     for noisy in ("transformers", "httpx"):
@@ -463,6 +487,7 @@ def main() -> None:
         ap.error("no CUDA GPU: claudia-listen runs on the GPU only")
     torch.cuda.set_per_process_memory_fraction(args.gpu_fraction)
     cap_fraction = args.gpu_fraction
+    keep_last = max(0, args.keep_last)
     vocabulary = Vocabulary(args.data_dir.expanduser() / "vocabulary")
     if args.cleanup_url:
         key = args.cleanup_key_file.expanduser().read_text().strip() if args.cleanup_key_file else ""
