@@ -49,7 +49,7 @@ def detail_of(r: httpx.Response) -> str:
     try:
         d = r.json().get("detail")
         if isinstance(d, dict):
-            d = d.get("message") or d.get("status")
+            d = " ".join(str(d.get(k)) for k in ("status", "message") if d.get(k))
         elif isinstance(d, list) and d:
             d = d[0].get("msg") if isinstance(d[0], dict) else d[0]
         text = str(d or r.text)
@@ -73,8 +73,10 @@ class Scribe:
         except httpx.HTTPError as exc:
             raise ScribeError(f"ElevenLabs did not answer ({type(exc).__name__})", stopped=False) from exc
         if r.status_code != 200:
-            stopped = 400 <= r.status_code < 500 and r.status_code not in (408, 429)
-            raise ScribeError(f"ElevenLabs answered {r.status_code}: {detail_of(r)}", stopped=stopped)
+            said = detail_of(r)
+            # A used-up plan may come as 429 too: quota in its words means it will keep failing.
+            stopped = (400 <= r.status_code < 500 and r.status_code not in (408, 429)) or "quota" in said.lower()
+            raise ScribeError(f"ElevenLabs answered {r.status_code}: {said}", stopped=stopped)
         try:
             return " ".join(str(r.json().get("text") or "").split())
         except ValueError as exc:
