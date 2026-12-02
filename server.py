@@ -16,6 +16,12 @@ the text up with each person's own word list; behind OpenAI's transcription API.
                          background only, never as an instruction
         response_format  "json" (default) or "text" (the cleaned text alone)
         model            accepted and ignored (OpenAI's clients send it)
+        engine           optional: "local" (default) or "elevenlabs": ElevenLabs Scribe v3 hears it
+                         (scribe.py; needs --elevenlabs-key-file), its text not cleaned up; when
+                         it fails (or the clip is too quiet to be worth paying for) the local model
+                         hears it. The answer then also says
+                         {"engine": who heard it, "engine_error": why Scribe didn't,
+                          "engine_stopped": true when it will keep failing (key, plan used up)}
     GET  /v1/vocabulary/{speaker}   → {"words": [...]}  ([] for a speaker never seen)
     PUT  /v1/vocabulary/{speaker}   {"words": [...]} → {"words": [...]} as saved
     GET  /health                    → {"ok": true, "gpu": {...}, "models": {...}}
@@ -61,6 +67,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from cleanup import Cleaner
+from scribe import Scribe, ScribeError
 
 log = logging.getLogger("claudia-listen")
 
@@ -310,6 +317,7 @@ cap_fraction = None
 speech: Speech | None = None
 vocabulary: Vocabulary | None = None
 cleaner: Cleaner | None = None
+scribe: Scribe | None = None   # --elevenlabs-key-file: the online engine
 keep_last = 0               # --keep-last: how many heard clips to keep in kept/ (0: none)
 worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="model")
 bearer = HTTPBearer(auto_error=False)
@@ -366,6 +374,7 @@ async def transcriptions(
     context: str = Form(""),
     response_format: str = Form("json"),
     model: str = Form(""),          # OpenAI's; accepted and ignored
+    engine: str = Form("local"),
 ):
     if response_format not in ("json", "text"):
         raise HTTPException(400, 'response_format: "json" or "text"')
@@ -381,7 +390,28 @@ async def transcriptions(
     except (av.FFmpegError, ValueError) as exc:
         raise HTTPException(400, f"cannot read the clip: {exc}") from exc
 
+    listed = [*words, *(w.strip() for w in prompt.split(",") if w.strip())]
+    seconds = len(samples) / RATE
+    online = engine.strip().lower() == "elevenlabs"
+    extra = {"engine": "local"} if online else {}
     t0 = time.time()
+    if online and len(samples) and loudest_rms(samples) > MISSED_RMS:
+        try:
+            if not scribe:
+                raise ScribeError("this listen service has no ElevenLabs key (--elevenlabs-key-file)", stopped=True)
+            text = await scribe.hear(data, file.filename or "clip", listed)
+            log.info("%.1fs audio, %d words listed: elevenlabs %.2fs, %d chars", seconds, len(listed),
+                     time.time() - t0, len(text))
+            if keep_last and text:
+                keep_heard(data, {"raw": text, "text": text, "speaker": speaker, "seconds": round(seconds, 1),
+                                  "engine": "elevenlabs"})
+            if response_format == "text":
+                return PlainTextResponse(text)
+            return JSONResponse({"text": text, "raw": text, "engine": "elevenlabs"})
+        except ScribeError as exc:
+            log.warning("elevenlabs failed, the local model hears it: %s", exc)
+            extra.update(engine_error=str(exc), engine_stopped=exc.stopped)
+            t0 = time.time()
     try:
         chunks = await on_model(speech.recognize, samples) if len(samples) else []
     except GpuFull as exc:
@@ -390,16 +420,16 @@ async def transcriptions(
     if not raw and loudest_rms(samples) > MISSED_RMS:
         keep_missed(data)
     t1 = time.time()
-    listed = [*words, *(w.strip() for w in prompt.split(",") if w.strip())]
     text = await cleaner.clean(chunks, listed, around) if clean and cleaner and chunks else raw
     log.info("%.1fs audio, %d words listed, %d of context: asr %.2fs, cleanup %.2fs, %d -> %d chars",
-             len(samples) / RATE, len(words), len(around.split()), t1 - t0, time.time() - t1,
+             seconds, len(words), len(around.split()), t1 - t0, time.time() - t1,
              len(raw), len(text))
     if keep_last and raw:
-        keep_heard(data, {"raw": raw, "text": text, "speaker": speaker, "seconds": round(len(samples) / RATE, 1)})
+        keep_heard(data, {"raw": raw, "text": text, "speaker": speaker, "seconds": round(seconds, 1),
+                          "engine": "local"})
     if response_format == "text":
         return PlainTextResponse(text)
-    return JSONResponse({"text": text, "raw": raw})
+    return JSONResponse({"text": text, "raw": raw, **extra})
 
 
 
@@ -450,7 +480,7 @@ async def idle_watch() -> None:
 
 
 def main() -> None:
-    global speech, token, vocabulary, cleaner, cap_fraction, keep_last
+    global speech, token, vocabulary, cleaner, cap_fraction, keep_last, scribe
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--host", action="append", help="address to listen on; repeat for more (default 127.0.0.1)")
     ap.add_argument("--port", type=int, default=7862)
@@ -472,6 +502,9 @@ def main() -> None:
     ap.add_argument("--keep-last", type=int, default=0,
                     help="keep the newest N clips that gave text, with what was heard, in the data folder's "
                          "kept/ (for tuning); 0 (default) keeps none")
+    ap.add_argument("--elevenlabs-key-file", type=Path,
+                    help="file holding an ElevenLabs API key: callers may then ask for engine=elevenlabs "
+                         "(Scribe v3); without it they get the local model with engine_error")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     for noisy in ("transformers", "httpx"):
@@ -493,6 +526,10 @@ def main() -> None:
         key = args.cleanup_key_file.expanduser().read_text().strip() if args.cleanup_key_file else ""
         cleaner = Cleaner(args.cleanup_url, key, args.cleanup_timeout)
     log.info("cleanup: %s", args.cleanup_url or "off")
+    if args.elevenlabs_key_file and args.elevenlabs_key_file.expanduser().is_file():
+        key = args.elevenlabs_key_file.expanduser().read_text().strip()
+        scribe = Scribe(key) if key else None
+    log.info("elevenlabs: %s", "on" if scribe else "off")
     t0 = time.time()
     speech = worker.submit(Speech, args.model.expanduser(), args.batch, args.idle_minutes * 60).result()
     worker.submit(speech.warmup).result()

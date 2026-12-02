@@ -19,6 +19,8 @@ MODELS=${LISTEN_MODELS:-$HOME/.local/share/claudia-listen/models}
 DATA=${LISTEN_DATA:-$HOME/.local/share/$UNIT}
 TOKEN_FILE=${LISTEN_TOKEN_FILE:-$HOME/.config/$UNIT/token}
 CLEANUP_KEY=${LISTEN_CLEANUP_KEY_FILE:-$(dirname "$TOKEN_FILE")/cleanup-key}
+# An ElevenLabs API key here (optional, put in by hand) lets callers pick engine=elevenlabs.
+ELEVENLABS_KEY=${LISTEN_ELEVENLABS_KEY_FILE:-$(dirname "$TOKEN_FILE")/elevenlabs-key}
 GPU_FRACTION=${LISTEN_GPU_FRACTION:-0.4}
 IDLE_MINUTES=${LISTEN_IDLE_MINUTES:-15}
 LLAMA_BUILD=b12451   # llama.cpp release with Gemma 4 support; its CUDA 12.8 build
@@ -70,7 +72,7 @@ fill() {
       -e "s|MODELS_DIR|$MODELS|g" -e "s|TOKEN_PATH|$TOKEN_FILE|g" \
       -e "s|DATA_DIR|$DATA|g" -e "s|GPU_FRACTION|$GPU_FRACTION|g" -e "s|IDLE_MINUTES|$IDLE_MINUTES|g" \
       -e "s|IDLE_SECONDS|$((IDLE_MINUTES * 60))|g" -e "s|CLEANUP_PORT|$CLEANUP_PORT|g" \
-      -e "s|CLEANUP_KEY_PATH|$CLEANUP_KEY|g" -e "s|CLEANUP_UNIT|$CLEANUP_UNIT|g" -e "s|LLAMA_DIR|$LLAMA|g" "$1"
+      -e "s|CLEANUP_KEY_PATH|$CLEANUP_KEY|g" -e "s|ELEVENLABS_KEY_PATH|$ELEVENLABS_KEY|g" -e "s|CLEANUP_UNIT|$CLEANUP_UNIT|g" -e "s|LLAMA_DIR|$LLAMA|g" "$1"
 }
 fill "$HERE/claudia-listen-cleanup.service" > ~/.config/systemd/user/"$CLEANUP_UNIT".service
 fill "$HERE/claudia-listen.service" > ~/.config/systemd/user/"$UNIT".service
