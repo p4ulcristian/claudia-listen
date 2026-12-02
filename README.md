@@ -49,6 +49,13 @@ any program ── Bearer token, a clip (+ speaker, context) ──▶ claudia-l
   with a capital inside) is put back to the spoken words. A reply that is not the transcript
   give or take a few words (the guard from omarchy-dictation's fixer), a late reply
   (`--cleanup-timeout`) or a server that is down: the raw text goes out as `text`.
+- **Online engine** (optional): with an ElevenLabs API key in `~/.config/claudia-listen/elevenlabs-key`
+  (`--elevenlabs-key-file`), a caller may send `engine=elevenlabs`: [Scribe v3](https://elevenlabs.io/docs/overview/models)
+  hears the clip instead ($0.20 an hour of audio, `no_verbatim` on, the speaker's words as keyterms, at
+  most 100), and its text goes out without the cleanup. A clip too quiet to be speech, a missing key or
+  any failure: the local model hears it, and the answer adds `engine_error` and `engine_stopped`
+  (true when it will keep failing: a wrong key, the plan's hours used up). Your voice then leaves the
+  machine: ElevenLabs keeps it unless you have zero retention (enterprise only).
 - **Memory** cannot creep: the speech model takes about 1.2 GB, capped by `--gpu-fraction`. At
   start a warm-up runs the largest clip there can be (`--batch` chunks of 30 s), and torch keeps
   the memory that took reserved for this process: another program on the GPU can't take the room a clip needs.
@@ -59,7 +66,7 @@ any program ── Bearer token, a clip (+ speaker, context) ──▶ claudia-l
   the caller sends it again. Never on the CPU.
 - **Kept clips** (for tuning): no audio is kept by default. `--keep-last N` keeps the newest N clips that
   gave text in the data folder's `kept/`, each as `<stamp>.audio` (as sent) and `<stamp>.json`
-  (`raw`, `text`, `speaker`, `seconds`); the oldest goes as a new one comes. Loud clips that gave
+  (`raw`, `text`, `speaker`, `seconds`, `engine`); the oldest goes as a new one comes. Loud clips that gave
   no text are kept apart in `missed/` (the newest 20), always.
 - **Restarts lose no clip**: a new copy loads its model first, then binds the port beside the
   running one (`SO_REUSEPORT`, same user); both answer until the old one stops. A port held by a
