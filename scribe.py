@@ -14,12 +14,15 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 
 import httpx
 
 log = logging.getLogger("claudia-listen.scribe")
 
 URL = "https://api.elevenlabs.io/v1/speech-to-text"
+SUBSCRIPTION_URL = "https://api.elevenlabs.io/v1/user/subscription"
+USAGE_SECONDS = 120   # the account's credits are asked at most this often (ElevenLabs counts ~1 min late)
 MODEL = "scribe_v3"
 MAX_KEYTERMS = 100
 BAD_KEYTERM = re.compile(r"[<>{}\[\]\\]")
@@ -58,9 +61,35 @@ def detail_of(r: httpx.Response) -> str:
     return " ".join(text.split())[:200]
 
 
+def usage_of(sub: dict) -> dict:
+    """The account's month from ElevenLabs' subscription answer: its plan, the credits used and the
+    month's limit, when they renew (ms since 1970)."""
+    reset = sub.get("next_character_count_reset_unix")
+    return {"tier": sub.get("tier"), "used": int(sub.get("character_count") or 0),
+            "limit": int(sub.get("character_limit") or 0),
+            "resetsAt": int(reset) * 1000 if reset else None}
+
+
 class Scribe:
     def __init__(self, key: str, timeout: float = 30.0):
         self.http = httpx.AsyncClient(headers={"xi-api-key": key}, timeout=timeout)
+        self.usage_cache: tuple[float, dict] | None = None
+
+    async def usage(self) -> dict:
+        """The account's credits this month (usage_of), asked at most every USAGE_SECONDS; the key
+        needs ElevenLabs' User read permission. A failure raises ScribeError."""
+        now = time.monotonic()
+        if self.usage_cache and now - self.usage_cache[0] < USAGE_SECONDS:
+            return self.usage_cache[1]
+        try:
+            r = await self.http.get(SUBSCRIPTION_URL)
+        except httpx.HTTPError as exc:
+            raise ScribeError(f"ElevenLabs did not answer ({type(exc).__name__})", stopped=False) from exc
+        if r.status_code != 200:
+            raise ScribeError(f"ElevenLabs answered {r.status_code}: {detail_of(r)}", stopped=False)
+        u = usage_of(r.json())
+        self.usage_cache = (now, u)
+        return u
 
     async def hear(self, data: bytes, filename: str, words: list[str]) -> str:
         """The text Scribe heard in the clip (data as sent, any format it reads), words as keyterms."""

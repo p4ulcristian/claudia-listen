@@ -115,6 +115,10 @@ LISTEN_UNIT=claudia-listen-v2 LISTEN_PORT=7862 \
 | `response_format` | `json` (default) or `text`: the cleaned text alone |
 | `model` | accepted and ignored, for OpenAI's clients |
 
+`GET /v1/usage` → `{"tier", "used", "limit", "resetsAt"}`: the ElevenLabs account's credits this
+month and when they renew (ms), asked at most every 2 minutes (404 without `--elevenlabs-key-file`;
+the key needs ElevenLabs' User read permission).
+
 `GET /v1/vocabulary/<speaker>` → `{"words": [...]}` (`[]` for a speaker never seen).
 `PUT /v1/vocabulary/<speaker>` with `{"words": [...]}` saves the list (trimmed, blanks and repeats
 dropped, at most 1000 words of at most 100 characters) and answers it as saved.

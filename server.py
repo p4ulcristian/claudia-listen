@@ -22,6 +22,8 @@ the text up with each person's own word list; behind OpenAI's transcription API.
                          hears it. The answer then also says
                          {"engine": who heard it, "engine_error": why Scribe didn't,
                           "engine_stopped": true when it will keep failing (key, plan used up)}
+    GET  /v1/usage                  → {"tier", "used", "limit", "resetsAt"}: the ElevenLabs account's
+                                      credits this month (404 without --elevenlabs-key-file)
     GET  /v1/vocabulary/{speaker}   → {"words": [...]}  ([] for a speaker never seen)
     PUT  /v1/vocabulary/{speaker}   {"words": [...]} → {"words": [...]} as saved
     GET  /health                    → {"ok": true, "gpu": {...}, "models": {...}}
@@ -350,6 +352,16 @@ async def health():
     models = {"asr": {"name": speech.path.name, "state": speech.state},
               "cleanup": await cleaner.health() if cleaner else {"state": "off"}}
     return JSONResponse({"ok": True, "gpu": memory, "models": models})
+
+
+@app.get("/v1/usage")
+async def usage():
+    if scribe is None:
+        raise HTTPException(404, "this listen service has no ElevenLabs key (--elevenlabs-key-file)")
+    try:
+        return JSONResponse(await scribe.usage())
+    except ScribeError as exc:
+        raise HTTPException(502, str(exc))
 
 
 @app.get("/v1/vocabulary/{speaker}")
