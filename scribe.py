@@ -64,9 +64,10 @@ class Scribe:
 
     async def hear(self, data: bytes, filename: str, words: list[str]) -> str:
         """The text Scribe heard in the clip (data as sent, any format it reads), words as keyterms."""
-        form = [("model_id", MODEL), ("no_verbatim", "true"), ("tag_audio_events", "false"),
-                ("timestamps_granularity", "none")]
-        form += [("keyterms", w) for w in keyterms(words)]
+        form = {"model_id": MODEL, "no_verbatim": "true", "tag_audio_events": "false",
+                "timestamps_granularity": "none"}
+        if terms := keyterms(words):
+            form["keyterms"] = terms   # a list: one keyterms field each
         try:
             r = await self.http.post(URL, data=form, files={"file": (filename or "clip", data)})
         except httpx.HTTPError as exc:
